@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 try:
     from dotenv import load_dotenv
@@ -117,6 +117,29 @@ def main() -> int:
         devin_create_response = _redact_secret_from_json(session.raw_response, api_key)
         print(f"Devin session ID: {devin_session_id}")
         print(f"Devin session URL: {devin_session_url}")
+        _post_github_comment_if_enabled(
+            enabled=post_github_comments,
+            token=github_token,
+            repo_full_name=issue.repo_full_name,
+            issue_number=issue.issue_number,
+            body=_build_github_started_comment(
+                devin_session_id=devin_session_id,
+                devin_session_url=devin_session_url,
+            ),
+        )
+        pr_commenter = (
+            lambda new_pull_requests: _post_github_comment_if_enabled(
+                enabled=post_github_comments,
+                token=github_token,
+                repo_full_name=issue.repo_full_name,
+                issue_number=issue.issue_number,
+                body=_build_github_pr_comment(
+                    devin_session_id=devin_session_id,
+                    devin_session_url=devin_session_url,
+                    pull_requests=new_pull_requests,
+                ),
+            )
+        )
 
         try:
             poll_result = _poll_session(
@@ -125,6 +148,7 @@ def main() -> int:
                 session_id=devin_session_id,
                 poll_interval_seconds=poll_interval_seconds,
                 max_poll_seconds=max_poll_seconds,
+                on_new_pull_requests=pr_commenter,
             )
         except DevinApiError as exc:
             if exc.status_code is not None:
@@ -155,6 +179,7 @@ def main() -> int:
             status=final_status,
             status_detail=final_status_detail,
             timed_out=bool(poll_result["timed_out"]),
+            pull_requests=pull_requests,
         )
 
     paths = write_reports(
@@ -176,14 +201,13 @@ def main() -> int:
         devin_updated_at=devin_updated_at,
     )
 
-    if not dry_run and post_github_comments:
-        if not github_token:
-            print(
-                "Warning: POST_GITHUB_COMMENTS=true but GITHUB_TOKEN is missing; skipping issue comment.",
-                file=sys.stderr,
-            )
-        else:
-            comment_body = _build_github_comment(
+    if not dry_run:
+        _post_github_comment_if_enabled(
+            enabled=post_github_comments,
+            token=github_token,
+            repo_full_name=issue.repo_full_name,
+            issue_number=issue.issue_number,
+            body=_build_github_final_comment(
                 outcome=outcome,
                 devin_session_id=devin_session_id,
                 devin_session_url=devin_session_url,
@@ -191,21 +215,8 @@ def main() -> int:
                 final_status_detail=final_status_detail,
                 pull_requests=pull_requests or [],
                 duration_seconds=duration_seconds,
-            )
-            try:
-                post_issue_comment(
-                    token=github_token,
-                    repo_full_name=issue.repo_full_name,
-                    issue_number=issue.issue_number,
-                    body=comment_body,
-                )
-                print("Posted GitHub issue comment.")
-            except GitHubApiError as exc:
-                print(f"Warning: could not post GitHub issue comment: {exc}", file=sys.stderr)
-                if exc.status_code is not None:
-                    print(f"GitHub API status: {exc.status_code}", file=sys.stderr)
-                if exc.body:
-                    print(_redact_secrets(exc.body, [github_token]), file=sys.stderr)
+            ),
+        )
 
     print("Devin Superset Remediator")
     print(f"Outcome: {outcome}")
@@ -263,12 +274,14 @@ def _poll_session(
     session_id: str,
     poll_interval_seconds: int,
     max_poll_seconds: int,
+    on_new_pull_requests: Callable[[list[Any]], None] | None = None,
 ) -> dict[str, Any]:
     print("Polling Devin session...")
     start = time.monotonic()
     deadline = start + max_poll_seconds
     final_response: dict[str, Any] | None = None
     timed_out = False
+    seen_pull_request_keys: set[str] = set()
 
     while True:
         now = time.monotonic()
@@ -284,6 +297,7 @@ def _poll_session(
         status = _optional_str(final_response.get("status"))
         status_detail = _optional_str(final_response.get("status_detail"))
         acus_consumed = final_response.get("acus_consumed")
+        pull_requests = _pull_requests_from_response(final_response)
         print(
             "status={status} status_detail={status_detail} acus_consumed={acus}".format(
                 status=status or "",
@@ -291,6 +305,15 @@ def _poll_session(
                 acus="" if acus_consumed is None else acus_consumed,
             )
         )
+        new_pull_requests = []
+        for pull_request in pull_requests:
+            pull_request_key = _pull_request_key(pull_request)
+            if pull_request_key not in seen_pull_request_keys:
+                seen_pull_request_keys.add(pull_request_key)
+                new_pull_requests.append(pull_request)
+        if new_pull_requests and on_new_pull_requests is not None:
+            print(f"Detected {len(new_pull_requests)} new pull request(s).")
+            on_new_pull_requests(new_pull_requests)
 
         if _is_terminal_session(status=status, status_detail=status_detail):
             break
@@ -318,20 +341,37 @@ def _outcome_for_poll_result(
     status: str | None,
     status_detail: str | None,
     timed_out: bool,
+    pull_requests: list[Any] | None,
 ) -> str:
-    if timed_out:
-        return "devin_session_timeout"
     if status == "error":
         return "devin_session_error"
     if status == "suspended":
         return "devin_session_suspended"
     if _is_terminal_session(status=status, status_detail=status_detail):
         return "devin_session_completed"
+    if timed_out and pull_requests:
+        return "devin_pr_opened"
+    if timed_out:
+        return "devin_session_in_progress"
     return "devin_session_created"
 
 
 def _optional_str(value: Any) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _pull_requests_from_response(response: dict[str, Any]) -> list[Any]:
+    pull_requests = response.get("pull_requests")
+    return pull_requests if isinstance(pull_requests, list) else []
+
+
+def _pull_request_key(pull_request: Any) -> str:
+    if isinstance(pull_request, dict):
+        url = pull_request.get("pr_url") or pull_request.get("url")
+        if isinstance(url, str) and url:
+            return url
+        return repr(sorted(pull_request.items()))
+    return repr(pull_request)
 
 
 def _redact_secret(text: str, secret: str) -> str:
@@ -360,7 +400,90 @@ def _redact_secret_from_json(value: Any, secret: str) -> Any:
     return value
 
 
-def _build_github_comment(
+def _post_github_comment_if_enabled(
+    *,
+    enabled: bool,
+    token: str,
+    repo_full_name: str,
+    issue_number: int,
+    body: str,
+) -> None:
+    if not enabled:
+        return
+    if not token:
+        print(
+            "Warning: POST_GITHUB_COMMENTS=true but GITHUB_TOKEN is missing; skipping issue comment.",
+            file=sys.stderr,
+        )
+        return
+
+    try:
+        post_issue_comment(
+            token=token,
+            repo_full_name=repo_full_name,
+            issue_number=issue_number,
+            body=body,
+        )
+        print("Posted GitHub issue comment.")
+    except GitHubApiError as exc:
+        print(f"Warning: could not post GitHub issue comment: {exc}", file=sys.stderr)
+        if exc.status_code is not None:
+            print(f"GitHub API status: {exc.status_code}", file=sys.stderr)
+        if exc.body:
+            print(_redact_secrets(exc.body, [token]), file=sys.stderr)
+
+
+def _build_github_started_comment(
+    *,
+    devin_session_id: str | None,
+    devin_session_url: str | None,
+) -> str:
+    session = devin_session_id or "unknown"
+    if devin_session_url:
+        session = f"[{session}]({devin_session_url})"
+
+    return "\n".join(
+        [
+            "## Devin remediation started",
+            "",
+            f"- **Session:** {session}",
+            "- **Status:** `created`",
+            "",
+            "I will post milestone updates when a PR appears and a final update when this polling window ends.",
+            "This automation does not merge pull requests.",
+        ]
+    )
+
+
+def _build_github_pr_comment(
+    *,
+    devin_session_id: str | None,
+    devin_session_url: str | None,
+    pull_requests: list[Any],
+) -> str:
+    session = devin_session_id or "unknown"
+    if devin_session_url:
+        session = f"[{session}]({devin_session_url})"
+
+    lines = [
+        "## Devin opened a pull request",
+        "",
+        f"- **Session:** {session}",
+        "- **Status:** `pull request opened`",
+        "- **Pull requests:**",
+    ]
+    lines.extend(f"  - {item}" for item in _format_github_pull_requests(pull_requests))
+    lines.extend(
+        [
+            "",
+            "Devin may continue refining or validating the change. I will post a final update when this polling window ends.",
+            "This automation does not merge pull requests.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _build_github_final_comment(
     *,
     outcome: str,
     devin_session_id: str | None,
@@ -375,9 +498,9 @@ def _build_github_comment(
         session = f"[{session}]({devin_session_url})"
 
     lines = [
-        "## Devin remediation update",
+        _github_final_heading(outcome),
         "",
-        f"- **Outcome:** `{outcome}`",
+        f"- **Outcome:** `{_github_outcome_label(outcome)}`",
         f"- **Session:** {session}",
         f"- **Final status:** `{final_status or ''}`",
         f"- **Status detail:** `{final_status_detail or ''}`",
@@ -386,16 +509,7 @@ def _build_github_comment(
 
     if pull_requests:
         lines.append("- **Pull requests:**")
-        for pull_request in pull_requests:
-            if isinstance(pull_request, dict):
-                url = pull_request.get("pr_url") or pull_request.get("url")
-                state = pull_request.get("pr_state") or pull_request.get("state") or "unknown"
-                if isinstance(url, str) and url:
-                    lines.append(f"  - [{state}]({url})")
-                else:
-                    lines.append(f"  - `{pull_request}`")
-            else:
-                lines.append(f"  - `{pull_request}`")
+        lines.extend(f"  - {item}" for item in _format_github_pull_requests(pull_requests))
     else:
         lines.append("- **Pull requests:** none reported")
 
@@ -407,6 +521,39 @@ def _build_github_comment(
         ]
     )
     return "\n".join(lines)
+
+
+def _format_github_pull_requests(pull_requests: list[Any]) -> list[str]:
+    formatted = []
+    for pull_request in pull_requests:
+        if isinstance(pull_request, dict):
+            url = pull_request.get("pr_url") or pull_request.get("url")
+            state = pull_request.get("pr_state") or pull_request.get("state") or "unknown"
+            if isinstance(url, str) and url:
+                formatted.append(f"[{state}]({url})")
+            else:
+                formatted.append(f"`{pull_request}`")
+        else:
+            formatted.append(f"`{pull_request}`")
+    return formatted
+
+
+def _github_final_heading(outcome: str) -> str:
+    if outcome in {"devin_pr_opened", "devin_session_in_progress"}:
+        return "## Devin remediation progress update"
+    return "## Devin remediation final update"
+
+
+def _github_outcome_label(outcome: str) -> str:
+    labels = {
+        "devin_pr_opened": "PR opened; Devin still working",
+        "devin_session_in_progress": "Devin still working; polling window ended",
+        "devin_session_completed": "Completed",
+        "devin_session_error": "Error",
+        "devin_session_suspended": "Suspended",
+        "devin_session_created": "Session created",
+    }
+    return labels.get(outcome, outcome)
 
 
 if __name__ == "__main__":

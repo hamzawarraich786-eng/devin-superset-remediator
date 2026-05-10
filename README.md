@@ -2,7 +2,7 @@
 
 Dockerized local-first automation for turning a GitHub issue labeled `devin-remediate` into a Devin remediation session for `hamzawarraich786-eng/superset`.
 
-The tool can run locally from a simulated GitHub event JSON, or from GitHub Actions in the Superset fork. It reads the issue event, builds a Devin prompt, creates and polls a Devin session when `DRY_RUN=false`, writes JSON and Markdown reports, and can optionally post a final GitHub issue comment.
+The tool can run locally from a simulated GitHub event JSON, or from GitHub Actions in the Superset fork. It reads the issue event, builds a Devin prompt, creates and polls a Devin session when `DRY_RUN=false`, writes JSON and Markdown reports, and can optionally post GitHub issue comments for start, PR-opened, and final progress milestones.
 
 ## Two-Repo Setup
 
@@ -25,7 +25,7 @@ Flow:
 6. The container reads GitHub's event payload.
 7. Devin creates work against `hamzawarraich786-eng/superset`.
 8. Reports are uploaded as workflow artifacts.
-9. If enabled, a final issue comment is posted.
+9. If enabled, issue comments are posted for start, PR-opened, and final progress milestones.
 
 ## Run Locally
 
@@ -141,6 +141,8 @@ Then configure the Superset fork:
 
 The workflow also supports `workflow_dispatch` with an optional `issue_number` input. For manual dispatch, provide an issue number so the workflow can synthesize the same issue-labeled event shape for the container.
 
+The example workflow sets `MAX_POLL_SECONDS=1800` so the GitHub Action watches Devin for up to 30 minutes. For local demos, you can use a shorter value in `.env`.
+
 ## Configuration
 
 Environment variables:
@@ -151,8 +153,8 @@ Environment variables:
 - `DEVIN_ORG_ID`: required when `DRY_RUN=false`.
 - `DEVIN_MAX_ACU_LIMIT`: optional positive integer.
 - `POLL_INTERVAL_SECONDS`: polling interval. Default: `30`.
-- `MAX_POLL_SECONDS`: polling timeout. Default: `300`.
-- `POST_GITHUB_COMMENTS`: when `true`, posts a final issue comment after a non-dry-run session.
+- `MAX_POLL_SECONDS`: local polling window. Default: `300`.
+- `POST_GITHUB_COMMENTS`: when `true`, posts issue comments for non-dry-run session milestones.
 - `GITHUB_TOKEN`: required only when `POST_GITHUB_COMMENTS=true`.
 - `TARGET_REPO_FULL_NAME`: reserved for workflow clarity; the event payload remains the source of truth.
 
@@ -161,7 +163,8 @@ Possible non-dry-run outcomes:
 - `devin_session_completed`
 - `devin_session_error`
 - `devin_session_suspended`
-- `devin_session_timeout`
+- `devin_pr_opened`
+- `devin_session_in_progress`
 - `devin_session_created`
 
 ## Safety Notes
