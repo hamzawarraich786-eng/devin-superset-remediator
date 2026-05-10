@@ -1,0 +1,40 @@
+{
+  "action": "labeled",
+  "label": {
+    "name": "devin-remediate"
+  },
+  "repository": {
+    "full_name": "hamzawarraich786-eng/superset",
+    "name": "superset",
+    "owner": {
+      "login": "hamzawarraich786-eng"
+    },
+    "html_url": "https://github.com/hamzawarraich786-eng/superset",
+    "clone_url": "https://github.com/hamzawarraich786-eng/superset.git",
+    "default_branch": "master"
+  },
+  "issue": {
+    "number": 2,
+    "title": "docs: add a concise validation note for narrow frontend maintenance changes",
+    "body": "## Problem\n\nSuperset has a large frontend development surface. For small maintenance PRs, contributors benefit from clear guidance on how to run narrow validation instead of defaulting to broad, expensive checks.\n\nThis is a low-risk developer-experience task suitable for autonomous remediation.\n\n## Task\n\nAdd a concise developer-facing note explaining how contributors can validate narrow frontend maintenance changes, such as:\n\n- dependency or lockfile changes,\n- small frontend utility changes,\n- focused frontend test changes.\n\nPrefer updating an existing contributor or frontend development document rather than creating a broad new guide.\n\n## Acceptance criteria\n\n- Keep the documentation change concise.\n- Do not rewrite the full contributing guide.\n- Do not invent commands that do not already exist in the repository.\n- Reference existing frontend validation commands where appropriate.\n- Open a PR with a clear summary and validation note.\n- Do not merge the PR.\n\n## Why this matters\n\nThis represents a safe class of engineering maintenance work that often gets deferred. It improves contributor velocity while preserving human review through the normal PR process.",
+    "html_url": "https://github.com/hamzawarraich786-eng/superset/issues/2",
+    "state": "open",
+    "labels": [
+      {
+        "name": "devin-remediate"
+      },
+      {
+        "name": "type: docs"
+      },
+      {
+        "name": "area: developer-experience"
+      },
+      {
+        "name": "risk: low"
+      }
+    ]
+  },
+  "sender": {
+    "login": "hamzawarraich786-eng"
+  }
+}
